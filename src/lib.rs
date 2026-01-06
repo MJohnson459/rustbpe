@@ -55,7 +55,6 @@ impl Word {
     ///
     /// NOTE: this version deliberately avoids a HashMap in the hot loop.
     fn merge_pair(&mut self, pair: Pair, new_id: u32) -> Vec<(Pair, i32)> {
-        let (a, b) = pair;
         let n = self.ids.len();
         if n < 2 {
             return Vec::new();
@@ -66,13 +65,11 @@ impl Word {
 
         let mut i = 0;
         while i < n {
-            if i + 1 < n && self.ids[i] == a && self.ids[i + 1] == b {
+            if let Some(&[a, b]) = self.ids.get(i..=i + 1)
+                && (a, b) == pair
+            {
                 let left = out.last().copied();
-                let right = if i + 2 < n {
-                    Some(self.ids[i + 2])
-                } else {
-                    None
-                };
+                let right = self.ids.get(i + 2).copied();
 
                 // remove old pairs
                 if let Some(x) = left {
@@ -345,12 +342,11 @@ impl Tokenizer {
                             let s: String = obj.extract()?;
                             buf.push(s);
                         }
+                        None if pyo3::PyErr::occurred(py) => {
+                            return Err(pyo3::PyErr::fetch(py));
+                        }
                         None => {
-                            if pyo3::PyErr::occurred(py) {
-                                return Err(pyo3::PyErr::fetch(py));
-                            } else {
-                                return Ok(true); // exhausted
-                            }
+                            return Ok(true); // exhausted
                         }
                     }
                 }
@@ -430,7 +426,7 @@ impl Tokenizer {
         let mut mergeable_ranks = Vec::new();
 
         // Build vocabulary incrementally from low to high token IDs
-        let mut token_bytes: Vec<Vec<u8>> = (0..256_u32).map(|i| vec![i as u8]).collect();
+        let mut token_bytes: Vec<Vec<u8>> = (0..=255).map(|i| vec![i]).collect();
 
         for (i, bytes) in token_bytes.iter().enumerate() {
             mergeable_ranks.push((bytes.clone(), i as u32));
@@ -481,10 +477,10 @@ impl Tokenizer {
 
                 for i in 0..ids.len() - 1 {
                     let pair: Pair = (ids[i], ids[i + 1]);
-                    if let Some(&new_id) = self.merges.get(&pair) {
-                        if best_pair.is_none() || new_id < best_pair.unwrap().2 {
-                            best_pair = Some((i, pair, new_id));
-                        }
+                    if let Some(&new_id) = self.merges.get(&pair)
+                        && (best_pair.is_none() || new_id < best_pair.unwrap().2)
+                    {
+                        best_pair = Some((i, pair, new_id));
                     }
                 }
 
@@ -507,13 +503,13 @@ impl Tokenizer {
     /// Decode token IDs back to a string
     pub fn decode(&self, ids: Vec<u32>) -> PyResult<String> {
         // Build reverse mapping: token_id -> bytes
-        let mut vocab: Vec<Vec<u8>> = (0..256u32).map(|i| vec![i as u8]).collect();
+        let mut vocab: Vec<Vec<u8>> = (0..=255).map(|i| vec![i]).collect();
 
         // Sort merges by token id to reconstruct bytes in order
         let mut sorted_merges: Vec<_> = self.merges.iter().collect();
         sorted_merges.sort_by_key(|&(_, &token_id)| token_id);
 
-        for (&(left, right), &merged_id) in &sorted_merges {
+        for (&(left, right), &merged_id) in sorted_merges {
             let mut merged_bytes = vocab
                 .get(left as usize)
                 .ok_or_else(|| {
@@ -628,7 +624,7 @@ mod tests {
         let mut word = Word::new(vec![1, 2, 3]);
         let deltas = word.merge_pair((4, 5), 99);
         assert_eq!(word.ids, vec![1, 2, 3]); // unchanged
-                                             // Only delta should be for pairs that don't exist, so effectively empty useful deltas
+        // Only delta should be for pairs that don't exist, so effectively empty useful deltas
         assert!(deltas.is_empty() || deltas.iter().all(|(_, d)| *d == 0));
     }
 
